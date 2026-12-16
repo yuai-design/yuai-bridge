@@ -8,6 +8,8 @@ import {
   createBridgeResolver,
   connectBridgeStream,
   hydrateFromHandoff,
+  formatSseFrame,
+  createStreamHub,
 } from "../js/index.mjs";
 
 function toBase64(bytes) {
@@ -370,4 +372,52 @@ test("hydrateFromHandoff fetches bundle, decodes snapshot, restores VM, and hydr
       }),
     /Failed to fetch Yuai bundle \/assets\/app\.ybc: HTTP 404/
   );
+});
+
+test("formatSseFrame and createStreamHub broadcast and unsubscribe cleanly", () => {
+  const frame = formatSseFrame({
+    type: "stream_delta",
+    demand_id: "d1",
+    op: "append",
+    value: { text: "hello" },
+  });
+  assert.equal(
+    frame,
+    'event: yuai\ndata: {"type":"stream_delta","demand_id":"d1","op":"append","value":{"text":"hello"}}\n\n'
+  );
+
+  const hub = createStreamHub();
+  const seenA = [];
+  const seenB = [];
+  const unsubA = hub.subscribe((msg) => seenA.push(msg));
+  const unsubB = hub.subscribe((msg) => seenB.push(msg));
+
+  assert.equal(hub.pushStreamDelta("d1", "append", { n: 1 }), 2);
+  assert.equal(seenA.length, 1);
+  assert.equal(seenB.length, 1);
+  assert.deepEqual(seenA[0], {
+    type: "stream_delta",
+    demand_id: "d1",
+    op: "append",
+    value: { n: 1 },
+  });
+
+  unsubB();
+  assert.equal(hub.pushDataResult("d1", true, [1, 2]), 1);
+  assert.equal(hub.invalidate(["d1", "d2"]), 1);
+  assert.equal(seenA.length, 3);
+  assert.equal(seenB.length, 1);
+  assert.deepEqual(seenA[1], {
+    type: "data_result",
+    demand_id: "d1",
+    ok: true,
+    value: [1, 2],
+  });
+  assert.deepEqual(seenA[2], {
+    type: "invalidate",
+    demands: ["d1", "d2"],
+  });
+
+  unsubA();
+  assert.equal(hub.invalidate(["d1"]), 0);
 });

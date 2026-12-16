@@ -153,3 +153,51 @@ export async function hydrateFromHandoff(
   const resolveStep = createBridgeResolver(envelope.bridge_url, { fetchImpl, headers });
   return hydrateRoot(rootEl, vm, resolveStep, { onRoute });
 }
+
+export function formatSseFrame(response) {
+  return `event: yuai\ndata: ${JSON.stringify(response)}\n\n`;
+}
+
+export function createStreamHub() {
+  const listeners = new Set();
+
+  function broadcast(response) {
+    let delivered = 0;
+    for (const listener of Array.from(listeners)) {
+      listener(response);
+      delivered += 1;
+    }
+    return delivered;
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    pushStreamDelta(demandId, op, value) {
+      return broadcast({
+        type: "stream_delta",
+        demand_id: demandId,
+        op: op || "delta",
+        value,
+      });
+    },
+    pushDataResult(demandId, ok, value) {
+      return broadcast({
+        type: "data_result",
+        demand_id: demandId,
+        ok: Boolean(ok),
+        value,
+      });
+    },
+    invalidate(demands) {
+      return broadcast({
+        type: "invalidate",
+        demands: Array.from(demands || []),
+      });
+    },
+  };
+}

@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{mpsc, Arc, Mutex};
 use yuai::html;
 use yuai::ir::Bundle;
 use yuai::protocol::{DemandOp, InputEvent, OutputBatch, RenderedNode, StreamDeliveryOp};
@@ -258,6 +259,94 @@ impl BridgeResponse {
             Self::Invalidate { .. } => None,
         }
     }
+
+    /// Format this wire response as a Server-Sent Events (SSE) frame (`event: yuai`).
+    pub fn to_sse_frame(&self) -> String {
+        let json = serde_json::to_string(self).unwrap_or_else(|_| "{}".into());
+        format!("event: yuai\ndata: {json}\n\n")
+    }
+}
+
+#[derive(Default)]
+struct StreamHubInner {
+    next_id: u64,
+    clients: HashMap<u64, mpsc::Sender<BridgeResponse>>,
+}
+
+/// Thread-safe broadcast hub for real-time `BridgeResponse` push streaming.
+#[derive(Clone, Default)]
+pub struct StreamHub {
+    inner: Arc<Mutex<StreamHubInner>>,
+}
+
+impl StreamHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a new client and return its `(client_id, receiver)`.
+    pub fn register_client(&self) -> (u64, mpsc::Receiver<BridgeResponse>) {
+        let (tx, rx) = mpsc::channel();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.next_id += 1;
+        let id = inner.next_id;
+        inner.clients.insert(id, tx);
+        (id, rx)
+    }
+
+    /// Explicitly remove a registered client.
+    pub fn unregister_client(&self, client_id: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.clients.remove(&client_id);
+    }
+
+    /// Broadcast a `BridgeResponse` to all connected clients, auto-pruning disconnected receivers.
+    pub fn broadcast(&self, response: BridgeResponse) -> usize {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut delivered = 0usize;
+        inner.clients.retain(|_, tx| {
+            if tx.send(response.clone()).is_ok() {
+                delivered += 1;
+                true
+            } else {
+                false
+            }
+        });
+        delivered
+    }
+
+    /// Push a `StreamDelta` event to all connected clients.
+    pub fn push_stream_delta(
+        &self,
+        demand_id: impl Into<String>,
+        op: StreamDeliveryOp,
+        value: serde_json::Value,
+    ) -> usize {
+        self.broadcast(BridgeResponse::StreamDelta {
+            demand_id: demand_id.into(),
+            op,
+            value,
+        })
+    }
+
+    /// Push a `DataResult` event to all connected clients.
+    pub fn push_data_result(
+        &self,
+        demand_id: impl Into<String>,
+        ok: bool,
+        value: serde_json::Value,
+    ) -> usize {
+        self.broadcast(BridgeResponse::DataResult {
+            demand_id: demand_id.into(),
+            ok,
+            value,
+        })
+    }
+
+    /// Push an `Invalidate` event to all connected clients.
+    pub fn invalidate(&self, demands: Vec<String>) -> usize {
+        self.broadcast(BridgeResponse::Invalidate { demands })
+    }
 }
 
 /// Batched HTTP POST body for `POST /_yuai/bridge`.
@@ -401,5 +490,66 @@ component Main {
         let final_html = html::render_nodes_html(&client_vm.rendered);
         assert!(final_html.contains("local:1"));
         assert!(final_html.contains("remote:Hi Yuai World"));
+    }
+
+    #[test]
+    fn stream_hub_broadcast_sse_and_cleanup() {
+        let hub = StreamHub::new();
+        let (id1, rx1) = hub.register_client();
+        let (id2, rx2) = hub.register_client();
+        let (id3, rx3) = hub.register_client();
+
+        assert_ne!(id1, id2);
+        assert_ne!(id2, id3);
+
+        // Broadcast StreamDelta to all 3 clients
+        let delivered = hub.push_stream_delta("d1", StreamDeliveryOp::Append, serde_json::json!({"text": "hi"}));
+        assert_eq!(delivered, 3);
+
+        let msg1 = rx1.try_recv().expect("rx1 msg");
+        let msg2 = rx2.try_recv().expect("rx2 msg");
+        let msg3 = rx3.try_recv().expect("rx3 msg");
+        assert_eq!(msg1, msg2);
+        assert_eq!(msg2, msg3);
+
+        // Check SSE framing
+        let sse = msg1.to_sse_frame();
+        assert!(sse.starts_with("event: yuai\ndata: "));
+        assert!(sse.ends_with("\n\n"));
+        let json_str = sse
+            .strip_prefix("event: yuai\ndata: ")
+            .unwrap()
+            .strip_suffix("\n\n")
+            .unwrap();
+        let parsed: BridgeResponse = serde_json::from_str(json_str).expect("valid json");
+        assert_eq!(parsed, msg1);
+
+        // Drop rx2 to simulate disconnect; unregister id3 explicitly
+        drop(rx2);
+        hub.unregister_client(id3);
+
+        // Push DataResult: only id1 should receive it, and id2 is auto-pruned
+        let delivered2 = hub.push_data_result("d1", true, serde_json::json!(42));
+        assert_eq!(delivered2, 1);
+        assert_eq!(
+            rx1.try_recv().expect("rx1 data_result"),
+            BridgeResponse::DataResult {
+                demand_id: "d1".into(),
+                ok: true,
+                value: serde_json::json!(42),
+            }
+        );
+
+        // Push Invalidate
+        let delivered3 = hub.invalidate(vec!["d1".into(), "d2".into()]);
+        assert_eq!(delivered3, 1);
+        let inv = rx1.try_recv().expect("rx1 invalidate");
+        assert_eq!(
+            inv,
+            BridgeResponse::Invalidate {
+                demands: vec!["d1".into(), "d2".into()],
+            }
+        );
+        assert!(inv.to_sse_frame().contains("\"type\":\"invalidate\""));
     }
 }
