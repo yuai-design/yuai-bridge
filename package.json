@@ -1,0 +1,10 @@
+{
+  "name": "@yuai-design/bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "VM-to-VM handoff envelope and Source Bridge client (yuai-wire/v1) for Yuai",
+  "exports": {
+    ".": "./js/index.mjs"
+  },
+  "license": "MIT"
+}

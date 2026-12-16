@@ -1,0 +1,12 @@
+[package]
+name = "yuai-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "VM-to-VM handoff envelope and Source Bridge protocol (yuai-wire/v1) for Yuai"
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+yuai = { path = "../yuai" }
