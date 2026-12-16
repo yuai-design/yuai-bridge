@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Rust & Node Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout yuai-bridge
+        uses: actions/checkout@v4
+        with:
+          path: yuai-bridge
+
+      - name: Checkout yuai core
+        uses: actions/checkout@v4
+        with:
+          repository: yuai-design/yuai
+          path: yuai
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: yuai-bridge
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path yuai-bridge/Cargo.toml
+
+      - name: Run Node tests
+        run: node --test yuai-bridge/test/bridge.test.mjs
