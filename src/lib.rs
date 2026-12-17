@@ -185,6 +185,7 @@ impl BridgeRequest {
                     source,
                     query,
                     args,
+                    ..
                 } => {
                     let jargs = args.iter().map(|(k, v)| (k.clone(), v.to_json())).collect();
                     out.push(Self::Refresh {

@@ -103,10 +103,24 @@ export function createBridgeResolver(
 export function connectBridgeStream(
   streamUrl,
   vm,
-  { EventSourceImpl = globalThis.EventSource, onPatches, onError } = {}
+  {
+    EventSourceImpl = globalThis.EventSource,
+    onPatches,
+    onError,
+    onInvalidate,
+    onReconnect,
+    reconnect = true,
+    baseDelayMs = 500,
+    maxDelayMs = 15000,
+  } = {}
 ) {
-  const es = new EventSourceImpl(streamUrl);
+  let es = null;
+  let closed = false;
+  let attempt = 0;
+  let timer = null;
+
   const handle = (ev) => {
+    attempt = 0;
     try {
       const msg = JSON.parse(ev.data);
       if (
@@ -118,14 +132,44 @@ export function connectBridgeStream(
         if (onPatches && out.patches && out.patches.length > 0) {
           onPatches(out.patches);
         }
+      } else if (msg.type === "invalidate" && onInvalidate) {
+        onInvalidate(msg.demands || []);
       }
     } catch (err) {
       if (onError) onError(err);
     }
   };
-  es.addEventListener("yuai", handle);
-  es.onmessage = handle;
-  return () => es.close();
+
+  function connect() {
+    if (closed) return;
+    es = new EventSourceImpl(streamUrl);
+    es.addEventListener("yuai", handle);
+    es.onmessage = handle;
+    es.onopen = () => {
+      if (attempt > 0 && onReconnect) onReconnect(attempt);
+      attempt = 0;
+    };
+    es.onerror = (err) => {
+      if (onError) onError(err);
+      if (closed || !reconnect) return;
+      try {
+        es?.close?.();
+      } catch {}
+      attempt += 1;
+      const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+      timer = setTimeout(connect, delay);
+    };
+  }
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (timer) clearTimeout(timer);
+    try {
+      es?.close?.();
+    } catch {}
+  };
 }
 
 export async function hydrateFromHandoff(
