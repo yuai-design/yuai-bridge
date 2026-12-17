@@ -32,13 +32,15 @@ export function batchToBridgeRequests(batch) {
   }
   for (const d of batch.demands || []) {
     if (d.op === "subscribe" || d.op === "refresh") {
-      requests.push({
+      const req = {
         op: d.op,
         demand_id: d.demand_id,
         source: d.source,
         query: d.query,
         args: d.args || {},
-      });
+      };
+      if (d.seq !== undefined && d.seq !== null) req.seq = d.seq;
+      requests.push(req);
     } else if (d.op === "unsubscribe") {
       requests.push({
         op: "unsubscribe",
