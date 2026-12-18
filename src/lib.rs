@@ -386,6 +386,7 @@ mod tests {
     #[test]
     fn server_vm_handoff_to_client_vm_and_source_bridge() {
         let src = r##"
+use generic.*
 source Greeter {
   query greeting(name: String) : String
   command rename(next: String) : Result(String, String) invalidates [greeting]
